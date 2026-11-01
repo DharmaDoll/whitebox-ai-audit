@@ -17,11 +17,12 @@ from whitebox_audit.models import (
     EvidenceKind,
     Hypothesis,
     PrepareResult,
+    RunStatus,
     SecurityInvariant,
 )
 from whitebox_audit.prepare import PrepareController, discover_harness_root
 from whitebox_audit.record_store import RunRecordStore, load_record_document
-from whitebox_audit.scan import ScanController, ScanResult, ingest_sarif
+from whitebox_audit.scan import ScanResult, ingest_sarif, load_audit_run, resolve_run_directory
 from whitebox_audit.supply_chain import (
     SupplyChainReport,
     SupplyChainStatus,
@@ -38,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     doctor = subparsers.add_parser("doctor", help="check required host capabilities")
+    doctor.add_argument("--profile", choices=("default", "source-review"), default="default")
     doctor.add_argument(
         "--format",
         choices=("human", "json"),
@@ -87,10 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     scan = subparsers.add_parser("scan", help="run a deterministic scanner against a target")
-    scan_source = scan.add_mutually_exclusive_group(required=True)
+    scan.add_argument("scan_command", nargs="?", choices=("summary",))
+    scan.add_argument("--profile", choices=("source-review",), default="source-review")
+    scan_source = scan.add_mutually_exclusive_group()
     scan_source.add_argument("--target", help="untrusted target path; creates a new prepared run")
     scan_source.add_argument("--run-id", help="existing prepared run ID")
-    scan.add_argument("--scanner", choices=("semgrep",), default="semgrep")
+    scan.add_argument("--scanner", choices=("semgrep", "zizmor", "gitleaks", "trivy"))
     scan.add_argument("--format", choices=("human", "json"), default="human")
 
     ingest = subparsers.add_parser("ingest-sarif", help="ingest operator-supplied SARIF")
@@ -103,6 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     evidence_subparsers = evidence.add_subparsers(dest="evidence_command", required=True)
     evidence_list = evidence_subparsers.add_parser("list", help="list evidence for a run")
     evidence_list.add_argument("--run-id", required=True)
+    evidence_list.add_argument("--tool")
+    evidence_list.add_argument("--severity", choices=("none", "note", "warning", "error"))
     evidence_list.add_argument("--kind", choices=tuple(item.value for item in EvidenceKind))
     evidence_list.add_argument("--format", choices=("human", "json"), default="human")
 
@@ -134,6 +140,37 @@ def build_parser() -> argparse.ArgumentParser:
     hypothesis_list = hypothesis_subparsers.add_parser("list", help="list hypotheses for a run")
     hypothesis_list.add_argument("--run-id", required=True)
     hypothesis_list.add_argument("--format", choices=("human", "json"), default="human")
+    source = subparsers.add_parser("source", help="read bounded manifest source lines")
+    source.add_argument("--run-id", required=True)
+    source.add_argument("--path", required=True)
+    source.add_argument("--start", type=int, required=True)
+    source.add_argument("--end", type=int, required=True)
+    source.add_argument("--format", choices=("human", "json"), default="human")
+    add_source = evidence_subparsers.add_parser("add-source", help="record observed source bytes")
+    add_source.add_argument("--run-id", required=True)
+    add_source.add_argument("--path", required=True)
+    add_source.add_argument("--start", type=int, required=True)
+    add_source.add_argument("--end", type=int, required=True)
+    add_source.add_argument("--format", choices=("human", "json"), default="human")
+    search = subparsers.add_parser("search", help="bounded literal search in manifest files")
+    search.add_argument("--run-id", required=True)
+    search.add_argument("--literal", required=True)
+    search.add_argument("--limit", type=int, default=100)
+    search.add_argument("--format", choices=("human", "json"), default="human")
+    tools_parser = subparsers.add_parser("tools", help="set up reviewed scanner images and DB")
+    tools_sub = tools_parser.add_subparsers(dest="tools_command", required=True)
+    setup = tools_sub.add_parser("setup", help="explicitly download images and vulnerability DB")
+    setup.add_argument("--profile", choices=("source-review",), default="source-review")
+    setup.add_argument("--refresh-db", action="store_true")
+    setup.add_argument("--format", choices=("human", "json"), default="human")
+    sample = subparsers.add_parser(
+        "sample", help="extract the source-review sample outside the harness"
+    )
+    sample_sub = sample.add_subparsers(dest="sample_command", required=True)
+    sample_prepare = sample_sub.add_parser("prepare")
+    sample_prepare.add_argument("--variant", choices=("vulnerable", "fixed"), required=True)
+    sample_prepare.add_argument("--destination", type=Path)
+    sample_prepare.add_argument("--format", choices=("human", "json"), default="human")
     return parser
 
 
@@ -238,7 +275,7 @@ def run(
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "doctor":
+        if args.command == "doctor" and args.profile == "default":
             doctor_report = Doctor(environ=environ).run()
             if args.format == "json":
                 json.dump(doctor_report.to_dict(), out, indent=2, sort_keys=True)
@@ -272,18 +309,19 @@ def run(
                 out.write(render_prepare_human(prepare_result))
                 out.write("\n")
             return int(ExitCode.OK)
-        if args.command == "scan":
+        if args.command in {"scan", "tools", "source", "search", "sample", "doctor"} or (
+            args.command == "evidence" and args.evidence_command == "add-source"
+        ):
+            from whitebox_audit.source_cli import dispatch, render_human
+
             root = discover_harness_root(Path.cwd()) if harness_root is None else harness_root
-            scan_result = ScanController(root, environ=environ).scan(
-                target_path=Path(args.target) if args.target else None,
-                run_id=args.run_id,
-            )
-            if args.format == "json":
-                json.dump(scan_result.to_dict(), out, indent=2, sort_keys=True)
-                out.write("\n")
+            dispatched, code = dispatch(args, root)
+            if args.format == "human":
+                out.write(render_human(dispatched) + "\n")
             else:
-                out.write(render_scan_human(scan_result) + "\n")
-            return int(ExitCode.OK)
+                json.dump(dispatched, out, indent=2, sort_keys=True, ensure_ascii=False)
+                out.write("\n")
+            return code
         if args.command == "ingest-sarif":
             root = discover_harness_root(Path.cwd()) if harness_root is None else harness_root
             evidence = ingest_sarif(
@@ -297,12 +335,18 @@ def run(
                 out.write("\n")
             else:
                 out.write(f"Ingested evidence: {len(evidence)}\n")
-            return int(ExitCode.OK)
+            state = load_audit_run(resolve_run_directory(root, args.run_id)).status
+            return int(ExitCode.EXECUTION_FAILED if state is RunStatus.DEGRADED else ExitCode.OK)
         if args.command == "evidence" and args.evidence_command == "list":
             root = discover_harness_root(Path.cwd()) if harness_root is None else harness_root
             store = RunRecordStore(root, args.run_id)
             kind = EvidenceKind(args.kind) if args.kind is not None else None
-            evidence_records = store.list_evidence(kind=kind)
+            evidence_records = tuple(
+                item
+                for item in store.list_evidence(kind=kind)
+                if (args.tool is None or item.provenance.tool_name == args.tool)
+                and (args.severity is None or item.severity == args.severity)
+            )
             if args.format == "json":
                 json.dump(
                     [item.to_dict() for item in evidence_records], out, indent=2, sort_keys=True
@@ -373,7 +417,7 @@ def run(
         err.write(f"error: {redact_output(str(error))}\n")
         return int(error.exit_code)
     except Exception:
-        err.write("error: internal failure; no operation was completed\n")
+        err.write("error: internal failure; inspect run status before retrying\n")
         return int(ExitCode.GENERAL_ERROR)
 
 

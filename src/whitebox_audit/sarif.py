@@ -25,21 +25,52 @@ MAX_CLAIM_CHARS: Final[int] = 4_000
 _SAFE_LEVELS: Final[frozenset[str]] = frozenset({"none", "note", "warning", "error"})
 
 
+def strict_json(data: str | bytes) -> object:
+    def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def constant(value: str) -> object:
+        raise ValueError("non-finite JSON number")
+
+    return json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+
+
 def load_sarif(path: Path) -> dict[str, object]:
     try:
         metadata = path.stat(follow_symlinks=False)
         if path.is_symlink() or not path.is_file() or metadata.st_size > MAX_SARIF_BYTES:
             raise WhiteboxAuditError("SARIF input violates file policy", ExitCode.POLICY_REJECTED)
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = strict_json(path.read_text(encoding="utf-8"))
     except WhiteboxAuditError:
         raise
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeError, ValueError, RecursionError) as error:
         raise WhiteboxAuditError(
             "SARIF is not valid UTF-8 JSON", ExitCode.DATA_INTEGRITY_ERROR
         ) from error
     if not isinstance(payload, dict) or not isinstance(payload.get("runs"), list):
         raise WhiteboxAuditError("SARIF must contain a runs array", ExitCode.DATA_INTEGRITY_ERROR)
+    validate_sarif_structure(payload)
     return {str(key): value for key, value in payload.items()}
+
+
+def validate_sarif_structure(payload: dict[str, object]) -> None:
+    runs = payload.get("runs")
+    if not isinstance(runs, list):
+        raise WhiteboxAuditError("SARIF must contain a runs array", ExitCode.DATA_INTEGRITY_ERROR)
+    for index, run in enumerate(runs):
+        if not isinstance(run, dict):
+            raise WhiteboxAuditError(
+                f"SARIF runs[{index}] must be an object", ExitCode.DATA_INTEGRITY_ERROR
+            )
+        if "results" in run and not isinstance(run["results"], list):
+            raise WhiteboxAuditError(
+                f"SARIF runs[{index}].results must be an array", ExitCode.DATA_INTEGRITY_ERROR
+            )
 
 
 def _table(value: object) -> dict[str, object]:
@@ -64,6 +95,8 @@ def _message(value: object) -> str:
 def _safe_path(uri: str, base_uri: str | None, target_root: Path | None) -> tuple[str, bool]:
     combined = urljoin(base_uri, uri) if base_uri else uri
     parsed = urlparse(combined)
+    if parsed.scheme not in {"", "file"} or parsed.netloc not in {"", "localhost"}:
+        return f"external-uri:{hashlib.sha256(combined.encode()).hexdigest()[:20]}", False
     decoded = unquote(parsed.path if parsed.scheme == "file" else combined)
     candidate = Path(decoded)
     if target_root is not None:
@@ -84,7 +117,7 @@ def _safe_path(uri: str, base_uri: str | None, target_root: Path | None) -> tupl
     ):
         normalized = PurePosixPath(decoded).as_posix().removeprefix("./")
         if normalized:
-            return normalized, target_root is not None
+            return normalized, False
     digest = hashlib.sha256(combined.encode()).hexdigest()[:20]
     return f"external-uri:{digest}", False
 
@@ -122,6 +155,7 @@ def normalize_sarif(
     target_root: Path | None,
     fallback_tool_name: str,
 ) -> SarifNormalizationResult:
+    validate_sarif_structure(payload)
     evidence_by_fingerprint: dict[str, Evidence] = {}
     warnings: list[str] = []
     result_count = 0
@@ -181,6 +215,12 @@ def normalize_sarif(
             fingerprint = hashlib.sha256(stable.encode()).hexdigest()
             evidence_id = f"EVD-{fingerprint[:20]}"
             result_raw_ref = f"{raw_ref}#runs/{run_index}/results/{result_index}"
+            content_hash = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+            previous = evidence_by_fingerprint.get(fingerprint)
+            if previous is not None and previous.content_hash != content_hash:
+                raise WhiteboxAuditError(
+                    "SARIF evidence fingerprint collision", ExitCode.DATA_INTEGRITY_ERROR
+                )
             evidence_by_fingerprint.setdefault(
                 fingerprint,
                 Evidence(

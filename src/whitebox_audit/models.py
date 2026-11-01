@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Final, Self
 
-SCHEMA_VERSION: Final[int] = 1
+SCHEMA_VERSION: Final[int] = 2
 _HASH_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}\Z")
 _RECORD_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?:INV|HYP|EVD|VER|FND)-[0-9a-f]{20}\Z")
 _TARGET_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"TGT-[0-9a-f]{20}\Z")
@@ -41,7 +41,7 @@ def validate_record_id(identifier: str, prefix: str | None = None) -> str:
 
 
 def _validate_schema_version(value: int) -> None:
-    if value != SCHEMA_VERSION:
+    if type(value) is not int or value not in {1, SCHEMA_VERSION}:
         raise ValueError("unsupported schema version")
 
 
@@ -76,6 +76,8 @@ class RunStatus(StrEnum):
 
 
 class ScannerStatus(StrEnum):
+    DEGRADED = "degraded"
+    NOT_APPLICABLE = "not-applicable"
     SUCCEEDED = "succeeded"
     SKIPPED = "skipped"
     FAILED = "failed"
@@ -143,6 +145,13 @@ class RecordOrigin(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class ManifestFile:
+    path: str
+    sha256: str
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
 class Inventory:
     schema_version: int
     languages: tuple[str, ...]
@@ -152,6 +161,7 @@ class Inventory:
     excluded_directories: tuple[str, ...]
     file_count: int
     total_bytes: int
+    files: tuple[ManifestFile, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -689,6 +699,10 @@ class VerificationResult:
         if not self.oracle:
             raise ValueError("verification oracle comparison is required")
         _json_object(self.oracle)
+        if self.status is VerificationStatus.PROVED and (
+            not self.observations or self.oracle.get("violated") is not True
+        ):
+            raise ValueError("proved result requires observations and a violated oracle")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -808,6 +822,7 @@ def transition_finding(
     new_status: FindingStatus,
     *,
     verification_result: VerificationResult | None = None,
+    verification_case: VerificationCase | None = None,
     complete_static_trace: bool = False,
 ) -> Finding:
     """Apply the canonical finding state machine with verifier/static gates."""
@@ -817,6 +832,12 @@ def transition_finding(
     if new_status is FindingStatus.VERIFIED:
         if (
             verification_result is None
+            or verification_case is None
+            or verification_case.verification_id != verification_result.verification_id
+            or verification_case.hypothesis_id != finding.hypothesis_id
+            or verification_case.target_tree_hash != finding.target_tree_hash
+            or not verification_result.observations
+            or verification_result.oracle.get("violated") is not True
             or verification_result.status is not VerificationStatus.PROVED
             or verification_result.target_tree_hash != finding.target_tree_hash
         ):

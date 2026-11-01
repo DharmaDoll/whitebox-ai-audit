@@ -271,10 +271,10 @@ def test_git_metadata_records_commit_tree_and_dirty_state(tmp_path: Path) -> Non
     )
 
     assert clean.commit is not None
-    assert clean.tree_hash is not None
-    assert clean.dirty is False
+    assert clean.tree_hash is None
+    assert clean.dirty is None
     assert dirty.commit == clean.commit
-    assert dirty.dirty is True
+    assert dirty.dirty is None
 
 
 def test_external_git_worktree_pointer_is_rejected_without_following(tmp_path: Path) -> None:
@@ -302,3 +302,32 @@ def test_git_config_external_include_is_rejected(tmp_path: Path) -> None:
         collect_git_metadata(target)
 
     assert raised.value.exit_code is ExitCode.POLICY_REJECTED
+
+
+def test_git_clean_filter_is_never_executed(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    sentinel = tmp_path / "executed"
+    _run_git(target, "init", "-q")
+    _run_git(target, "config", "user.name", "Fixture")
+    _run_git(target, "config", "user.email", "fixture@example.invalid")
+    (target / "source.txt").write_text("original\n")
+    (target / ".gitattributes").write_text("source.txt filter=auditprobe\n")
+    _run_git(target, "add", ".")
+    _run_git(target, "commit", "-qm", "fixture")
+    _run_git(target, "config", "filter.auditprobe.clean", f"/usr/bin/touch {sentinel}")
+    (target / "source.txt").write_text("modified\n")
+    metadata = collect_git_metadata(target)
+    assert not sentinel.exists()
+    assert metadata.dirty is None
+
+
+def test_reports_and_work_are_target_source_not_harness_outputs(tmp_path: Path) -> None:
+    for name in ("reports", "work"):
+        directory = tmp_path / name
+        directory.mkdir()
+        source = directory / "route.ts"
+        source.write_text("before")
+        before = inspect_target(tmp_path)
+        source.write_text("after!")
+        assert inspect_target(tmp_path).tree_hash != before.tree_hash

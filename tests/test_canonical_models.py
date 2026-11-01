@@ -74,10 +74,36 @@ def _finding() -> Finding:
     )
 
 
+def _case(hypothesis_id: str = HYPOTHESIS_ID) -> VerificationCase:
+    content = {
+        "target_tree_hash": TREE_HASH,
+        "hypothesis_id": hypothesis_id,
+        "runtime_profile": "test",
+        "setup": {"fixture": "two-tenants"},
+        "actor": {"identity": "tenant-a"},
+        "action": {"method": "GET"},
+        "oracle": {"forbidden_status": 200},
+        "limits": {"timeout_seconds": 30},
+    }
+    return VerificationCase(
+        SCHEMA_VERSION,
+        stable_record_id("VER", content),
+        TARGET_ID,
+        TREE_HASH,
+        hypothesis_id,
+        "test",
+        {"fixture": "two-tenants"},
+        {"identity": "tenant-a"},
+        {"method": "GET"},
+        {"forbidden_status": 200},
+        {"timeout_seconds": 30},
+    )
+
+
 def _verification(status: VerificationStatus) -> VerificationResult:
     return VerificationResult(
         schema_version=SCHEMA_VERSION,
-        verification_id=VERIFICATION_ID,
+        verification_id=_case().verification_id,
         verifier_run_id="VRUN-test",
         target_tree_hash=TREE_HASH,
         status=status,
@@ -128,10 +154,11 @@ def test_finding_state_machine_requires_independent_proved_result() -> None:
         finding,
         FindingStatus.VERIFIED,
         verification_result=_verification(VerificationStatus.PROVED),
+        verification_case=_case(),
     )
     assert verified.status is FindingStatus.VERIFIED
     assert verified.record_origin is RecordOrigin.VERIFIER
-    assert verified.verification_result_id == VERIFICATION_ID
+    assert verified.verification_result_id == _case().verification_id
 
     with pytest.raises(ValueError, match="only verifier-origin"):
         replace(
@@ -180,8 +207,32 @@ def test_future_verification_and_finding_models_have_json_round_trip() -> None:
         limits={"timeout_seconds": 30},
     )
     result = _verification(VerificationStatus.PROVED)
-    finding = transition_finding(_finding(), FindingStatus.VERIFIED, verification_result=result)
+    finding = transition_finding(
+        _finding(), FindingStatus.VERIFIED, verification_result=result, verification_case=_case()
+    )
 
     for record in (_invariant(), case, result, finding):
         payload = record.to_dict()
         assert json.loads(json.dumps(payload, sort_keys=True)) == payload
+
+
+@pytest.mark.parametrize(
+    "observations,oracle", [((), {"violated": True}), (({"status": 200},), {"violated": False})]
+)
+def test_proved_requires_actual_observations_and_oracle(
+    observations: tuple[dict[str, object], ...], oracle: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match="observations"):
+        replace(_verification(VerificationStatus.PROVED), observations=observations, oracle=oracle)
+
+
+def test_verified_requires_case_and_hypothesis_link() -> None:
+    result = _verification(VerificationStatus.PROVED)
+    for case in (None, _case("HYP-" + "f" * 20)):
+        with pytest.raises(ValueError, match="matching"):
+            transition_finding(
+                _finding(),
+                FindingStatus.VERIFIED,
+                verification_result=result,
+                verification_case=case,
+            )

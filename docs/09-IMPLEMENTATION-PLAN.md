@@ -1,5 +1,12 @@
 # 09 - Implementation Plan
 
+> 2026-11 source-review update: the CLI now runs Semgrep/zizmor/Gitleaks/Trivy
+> in isolated offline containers over a schema-v2 manifest. See
+> [Quick Start](20-SOURCE-REVIEW-QUICKSTART.md) and
+> [implementation/security contract](21-SOURCE-REVIEW-CONTRACT.md).
+> Earlier milestone descriptions below are historical where they describe host Semgrep.
+
+
 Build vertically. Do not start by implementing a sophisticated multi-agent system.
 
 This plan implements the Whitebox Audit Engine. PR/schedule orchestration, changed-lines analysis, cross-run finding

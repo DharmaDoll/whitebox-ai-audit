@@ -13,6 +13,53 @@
 チェックを完了にする前に、その項目に対応するコード、テスト、実行結果を確認する。
 stub、未実行の scanner、未実行の PoC を完了として扱わない。
 
+## 承認済み source-review 改修（2026-10-31）
+
+当面はソース調査に限定する。ModelForge連携、アプリ起動、依存install、PoC、
+Verifier実装、最終Findingレポートはこの改修に含めない。
+
+- [x] 既存5問題を修正：Git filter実行、SARIF構造、Evidence衝突、対象範囲不一致、verified条件。
+  回帰テスト、共通manifest、run lockまで実装済み。
+- [x] schema v2と共通manifest、旧run読み取り専用、bounded source/search。
+- [x] digest固定・network none・nonroot・read-only・cap drop・resource制限付き共通runner。
+- [x] Semgrep/zizmor/Gitleaks/Trivy（lockfile、Dockerfile、Kubernetes）のoffline統合。
+- [x] setupのみ明示network、DB固定・hash保存、欠落/失敗/対象外を成功0件と区別。
+- [x] source evidence登録、filter、coverage summary、run writer lock。
+- [x] 請求・決済sample vulnerable/fixed/safe controlsと期待値manifest。
+- [x] Quick Start、CI、real scanner integration、全体checkとwalkthrough。
+
+完了基準：fake scanner・悪意あるpath/config・output/time上限・secret redactionの
+回帰、実ツールでrule/locationの期待値確認、fixed/control比較、`make check`。
+検証: `make check` 115 PASS / 実スキャナ2件は通常SKIP、明示実行で2 PASS。
+CLI walkthrough成功。[結果と未実行範囲](docs/22-SOURCE-REVIEW-RESULTS.md) を参照。
+GitHub hosted CIとPython 3.12実行は未実行でありPASSに含めない。
+
+## 承認済みの次期方針（2026-11-02、未実装）
+
+決定論的ツールを拡充しながら、LLMによる独自の脆弱性発見を第一級の調査経路にする。
+スキャナの指摘を調査開始の必須条件にしない。ソース、仕様、入口、権限・状態の
+不変条件からLLM自身が仮説を立て、認可・テナント分離・業務ロジックも探索する。
+LLMの判断だけをEvidenceやverified判定に置き換えず、参照可能なソース根拠、
+反証探索、独立した検証へ接続する。ツールで検出できないこと自体は棄却理由にしない。
+
+- [ ] SASTの既存Semgrepルールを拡充し、脆弱例・修正例・安全な類似コードで精度を確認する。
+- [ ] ast-grep等の構造検索、actionlint/ShellCheckを用途と実測効果に応じて追加する。
+  CodeQLは利用条件と隔離要件を満たす場合のoptional経路とする。
+- [ ] LLM主導の仮説生成とbounded navigationを実装する。検索・ソース範囲・呼び出し元・
+  データフローを必要に応じて追跡し、target全体のprompt投入は行わない。
+- [ ] scanner由来／LLM由来の候補の出自、Evidence ID、反証結果、調査打ち切り理由を記録する。
+  Discoveryによる自己認定を許さず、独立レビューとVerifierへの受け渡しを実装する。
+- [ ] 「ツールのみ」「LLM主導（scanner指摘を入力しない）」「併用」を同じ対象で比較する。
+  期待値manifestと修正差分をDiscoveryから隠し、vulnerable/fixed/negative controlで
+  precision、recall、根拠の正確さ、独立検証率、所要時間・コストを測る。
+- [ ] 評価時のtarget hash、ツール／ルール、モデル設定、prompt、予算を記録する。
+  LLMの複数回実行でばらつきと独自発見の増分を確認する。
+- [ ] 隔離された実行基盤を整備した後、IASTとSchemathesis等のAPIテストを評価する。
+  実際のframework/build方式への対応を確認し、認可・テナント・業務不変条件のoracleを用意する。
+
+今回コミットするsource-review基盤では、LLM自動調査、IAST、実アプリのruntime検証は
+まだ実装していない。上記は次期作業の受入条件であり、検証済み機能の一覧ではない。
+
 ## 全工程に適用するルール
 
 - [ ] 対象リポジトリの全内容を未信頼データとして扱う。

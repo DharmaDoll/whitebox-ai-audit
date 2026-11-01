@@ -106,29 +106,38 @@ def _scan_harness(tmp_path: Path) -> Path:
         Path(__file__).parents[1] / "rules" / "semgrep" / "baseline.yaml",
         rules / "baseline.yaml",
     )
+    shutil.copytree(Path(__file__).parents[1] / "config", harness / "config")
     return harness
 
 
-def test_scan_cli_returns_three_and_records_skip_when_semgrep_is_missing(
+def test_scan_cli_records_degraded_when_scanner_is_missing(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = _scan_harness(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
+    (target / "app.py").write_text("eval(input())\n")
+    from whitebox_audit.errors import ExitCode, WhiteboxAuditError
+
+    def missing(*args: object, **kwargs: object) -> object:
+        raise WhiteboxAuditError("container tool unavailable", ExitCode.CAPABILITY_MISSING)
+
+    monkeypatch.setattr("whitebox_audit.scanners.profile.run_container", missing)
     run_id = PrepareController(harness).prepare(target).run.run_id
     stdout = io.StringIO()
     stderr = io.StringIO()
 
     exit_code = run(
-        ["scan", "--run-id", run_id],
+        ["scan", "--run-id", run_id, "--scanner", "semgrep", "--format", "json"],
         stdout=stdout,
         stderr=stderr,
         environ={"PATH": ""},
         harness_root=harness,
     )
 
-    assert exit_code == 3
-    assert "Semgrep is unavailable" in stderr.getvalue()
+    assert exit_code == 5
+    assert json.loads(stdout.getvalue())["status"] == "degraded"
     scanner_run = json.loads(
         (harness / "work" / run_id / "scanner-runs" / "semgrep" / "run.json").read_text()
     )

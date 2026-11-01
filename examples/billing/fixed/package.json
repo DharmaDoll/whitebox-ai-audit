@@ -1,0 +1,13 @@
+{
+  "name": "billing-lockfile-specimen",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "lodash": "4.18.1"
+  },
+  "engines": {
+    "node": "22.21.1",
+    "npm": "10.9.4"
+  },
+  "packageManager": "npm@10.9.4"
+}

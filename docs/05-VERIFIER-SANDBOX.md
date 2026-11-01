@@ -1,5 +1,10 @@
 # 05 - Independent Verifier Sandbox
 
+> Current source-review behavior and schema-v2 changes are documented in
+> [the implementation contract](21-SOURCE-REVIEW-CONTRACT.md). Runtime verification
+> remains deferred; scanner containers do not execute the target application.
+
+
 ## Purpose
 
 The verifier is the trust boundary that converts a plausible vulnerability hypothesis into a reproducible result.

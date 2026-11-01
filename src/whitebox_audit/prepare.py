@@ -31,7 +31,7 @@ from whitebox_audit.target import (
 
 RUN_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"RUN-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\Z")
 TARGET_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"TGT-[0-9a-f]{20}\Z")
-SUPPORTED_PROFILES: Final[frozenset[str]] = frozenset({"default"})
+SUPPORTED_PROFILES: Final[frozenset[str]] = frozenset({"default", "source-review"})
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import secrets
-import shutil
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,7 +30,6 @@ from whitebox_audit.prepare import (
 )
 from whitebox_audit.sarif import load_sarif, normalize_sarif
 from whitebox_audit.scanners.base import Scanner
-from whitebox_audit.scanners.semgrep import SemgrepScanner
 from whitebox_audit.target import inspect_target
 
 
@@ -65,7 +61,7 @@ def _load_json(path: Path) -> dict[str, object]:
         raise WhiteboxAuditError(
             "run artifact is invalid JSON", ExitCode.DATA_INTEGRITY_ERROR
         ) from error
-    if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(value, dict) or value.get("schema_version") not in {1, SCHEMA_VERSION}:
         raise WhiteboxAuditError(
             "run artifact schema is unsupported", ExitCode.DATA_INTEGRITY_ERROR
         )
@@ -95,7 +91,7 @@ def load_target(run_directory: Path) -> Target:
         if not isinstance(languages_value, list) or not isinstance(manifests_value, list):
             raise TypeError
         return Target(
-            schema_version=SCHEMA_VERSION,
+            schema_version=int(str(value["schema_version"])),
             target_id=str(value["target_id"]),
             root=str(value["root"]),
             git_commit=value["git_commit"] if isinstance(value["git_commit"], str) else None,
@@ -133,7 +129,7 @@ def load_audit_run(run_directory: Path) -> AuditRun:
         if not isinstance(artifacts_value, list):
             raise TypeError
         return AuditRun(
-            schema_version=SCHEMA_VERSION,
+            schema_version=int(str(value["schema_version"])),
             run_id=validate_run_id(str(value["run_id"])),
             target_id=str(value["target_id"]),
             status=RunStatus(str(value["status"])),
@@ -160,7 +156,16 @@ def resolve_run_directory(harness_root: Path, run_id: str) -> Path:
     return resolved
 
 
+def require_current_run(run_directory: Path) -> None:
+    for name in ("run.json", "target.json"):
+        if _load_json(run_directory / name)["schema_version"] != SCHEMA_VERSION:
+            raise WhiteboxAuditError(
+                "legacy run is read-only; prepare a new run", ExitCode.POLICY_REJECTED
+            )
+
+
 def _update_run(run_directory: Path, run: AuditRun, status: RunStatus) -> None:
+    require_current_run(run_directory)
     candidates = (
         "scanner-runs/semgrep/run.json",
         "scanner-runs/semgrep/result.sarif",
@@ -181,32 +186,11 @@ def _update_run(run_directory: Path, run: AuditRun, status: RunStatus) -> None:
 def add_run_artifacts(run_directory: Path, run: AuditRun, references: tuple[str, ...]) -> None:
     """Add validated run-relative artifact references without dropping prior entries."""
 
+    require_current_run(run_directory)
     for reference in references:
         validate_artifact_reference(reference)
     artifacts = tuple(dict.fromkeys((*run.artifacts, *references)))
     atomic_write_json(run_directory / "run.json", replace(run, artifacts=artifacts).to_dict())
-
-
-def _atomic_copy(source: Path, destination: Path) -> None:
-    temporary = destination.with_name(f".{destination.name}.tmp-{secrets.token_hex(6)}")
-    descriptor: int | None = None
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with source.open("rb") as input_stream, os.fdopen(descriptor, "wb") as output_stream:
-            descriptor = None
-            shutil.copyfileobj(input_stream, output_stream)
-            output_stream.flush()
-            os.fsync(output_stream.fileno())
-        os.replace(temporary, destination)
-    except OSError as error:
-        raise WhiteboxAuditError(
-            "could not persist SARIF atomically", ExitCode.DATA_INTEGRITY_ERROR
-        ) from error
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-        with suppress(OSError):
-            temporary.unlink(missing_ok=True)
 
 
 class ScanController:
@@ -218,9 +202,11 @@ class ScanController:
         environ: Mapping[str, str] | None = None,
     ) -> None:
         self._harness_root = harness_root.resolve(strict=True)
-        self._scanner = (
-            SemgrepScanner(self._harness_root, environ=environ) if scanner is None else scanner
-        )
+        if scanner is None:
+            raise WhiteboxAuditError(
+                "use the isolated source-review profile; no host fallback", ExitCode.POLICY_REJECTED
+            )
+        self._scanner = scanner
 
     def scan(self, *, target_path: Path | None = None, run_id: str | None = None) -> ScanResult:
         if (target_path is None) == (run_id is None):
@@ -244,6 +230,7 @@ class ScanController:
                     "prepared target has changed", ExitCode.DATA_INTEGRITY_ERROR
                 )
 
+        require_current_run(run_directory)
         try:
             scanner_run = self._scanner.run(target, run.run_id, run_directory)
             if scanner_run.status is not ScannerStatus.SUCCEEDED:
@@ -267,7 +254,7 @@ class ScanController:
         return ScanResult(run.run_id, scanner_run, evidence, str(run_directory))
 
 
-def ingest_sarif(
+def _ingest_sarif(
     harness_root: Path, *, run_id: str, tool_name: str, input_path: Path
 ) -> tuple[Evidence, ...]:
     if (
@@ -280,6 +267,7 @@ def ingest_sarif(
     ):
         raise WhiteboxAuditError("invalid tool name", ExitCode.INVALID_INPUT)
     run_directory = resolve_run_directory(harness_root, run_id)
+    require_current_run(run_directory)
     run = load_audit_run(run_directory)
     target = load_target(run_directory)
     try:
@@ -301,7 +289,9 @@ def ingest_sarif(
             "could not create SARIF ingest directory", ExitCode.DATA_INTEGRITY_ERROR
         ) from error
     raw = ingest_dir / "result.sarif"
-    _atomic_copy(source, raw)
+    from whitebox_audit.scanners.profile import normalized_payload
+
+    atomic_write_json(raw, normalized_payload("semgrep", load_sarif(source)))
     scanner_run_id = f"SCAN-{secrets.token_hex(10)}"
     timestamp = format_timestamp(datetime.now(UTC))
     result = normalize_sarif(
@@ -328,12 +318,12 @@ def ingest_sarif(
         scanner_version=None,
         scanner_executable=None,
         scanner_executable_sha256=None,
-        status=ScannerStatus.SUCCEEDED,
+        status=ScannerStatus.DEGRADED if result.warnings else ScannerStatus.SUCCEEDED,
         argv=(),
         started_at=timestamp,
         finished_at=timestamp,
         returncode=None,
-        reason="operator-supplied SARIF; scanner was not executed by the harness",
+        reason="operator-supplied sanitized SARIF; scanner was not executed by the harness",
         findings_count=len(result.evidence),
         stdout_ref=None,
         stderr_ref=None,
@@ -369,4 +359,21 @@ def ingest_sarif(
             "evidence/evidence.jsonl",
         ),
     )
+    if result.warnings:
+        current = load_audit_run(run_directory)
+        atomic_write_json(
+            run_directory / "run.json", replace(current, status=RunStatus.DEGRADED).to_dict()
+        )
     return result.evidence
+
+
+def ingest_sarif(
+    harness_root: Path, *, run_id: str, tool_name: str, input_path: Path
+) -> tuple[Evidence, ...]:
+    from whitebox_audit.locking import exclusive_lock
+
+    directory = resolve_run_directory(harness_root, run_id)
+    with exclusive_lock(directory / "run.lock"):
+        return _ingest_sarif(
+            harness_root, run_id=run_id, tool_name=tool_name, input_path=input_path
+        )

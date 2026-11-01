@@ -193,9 +193,9 @@ def _strings(value: object, label: str, *, allow_empty: bool = False) -> tuple[s
 
 
 def _schema(value: object) -> int:
-    if value != SCHEMA_VERSION:
+    if type(value) is not int or value not in {1, SCHEMA_VERSION}:
         raise ValueError("unsupported schema version")
-    return SCHEMA_VERSION
+    return value
 
 
 def _location_input(value: object, label: str) -> EvidenceLocation:
@@ -690,6 +690,17 @@ class RunRecordStore:
     def add_invariant_document(
         self, document: Mapping[str, object], *, raw: bytes, suffix: str
     ) -> SecurityInvariant:
+        from whitebox_audit.locking import exclusive_lock
+
+        with exclusive_lock(self.run_directory / "run.lock"):
+            return self._add_invariant_document(document, raw=raw, suffix=suffix)
+
+    def _add_invariant_document(
+        self, document: Mapping[str, object], *, raw: bytes, suffix: str
+    ) -> SecurityInvariant:
+        from whitebox_audit.scan import require_current_run
+
+        require_current_run(self.run_directory)
         _strict_keys(
             document,
             required=frozenset({"schema_version", "invariant", "source_evidence"}),
@@ -834,6 +845,15 @@ class RunRecordStore:
         return invariant
 
     def add_hypothesis_document(self, document: Mapping[str, object]) -> Hypothesis:
+        from whitebox_audit.locking import exclusive_lock
+
+        with exclusive_lock(self.run_directory / "run.lock"):
+            return self._add_hypothesis_document(document)
+
+    def _add_hypothesis_document(self, document: Mapping[str, object]) -> Hypothesis:
+        from whitebox_audit.scan import require_current_run
+
+        require_current_run(self.run_directory)
         _strict_keys(
             document,
             required=frozenset(

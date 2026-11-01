@@ -1,5 +1,12 @@
 # 12 - Operating Procedure
 
+> 2026-11 source-review update: the CLI now runs Semgrep/zizmor/Gitleaks/Trivy
+> in isolated offline containers over a schema-v2 manifest. See
+> [Quick Start](20-SOURCE-REVIEW-QUICKSTART.md) and
+> [implementation/security contract](21-SOURCE-REVIEW-CONTRACT.md).
+> Earlier milestone descriptions below are historical where they describe host Semgrep.
+
+
 This is the intended human workflow once v1 is implemented.
 
 ## Before an audit

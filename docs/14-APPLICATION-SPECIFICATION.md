@@ -1,5 +1,10 @@
 # 14 - Whitebox AI Audit アプリケーション詳細仕様書
 
+> Current source-review behavior and schema-v2 changes are documented in
+> [the implementation contract](21-SOURCE-REVIEW-CONTRACT.md). Runtime verification
+> remains deferred; scanner containers do not execute the target application.
+
+
 ## 1. 文書情報
 
 | 項目 | 内容 |

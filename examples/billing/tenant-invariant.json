@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "invariant": {
+    "title": "Invoice reads and writes are tenant scoped",
+    "scope": ["invoices", "tenant isolation"],
+    "statement": "An authenticated member may access only invoices belonging to the trusted session tenant.",
+    "source": {"derivation": "declared", "origin": "product-requirement"},
+    "confidence": "high",
+    "counterexample": {"actor": "tenant-a-member", "action": "GET invoice owned by tenant B", "forbidden_effect": "tenant B invoice is returned"}
+  },
+  "source_evidence": [
+    {"kind": "config", "claim": "Declared teaching requirement for the billing specimen: tenant A cannot read or modify tenant B invoices. This is a supplied requirement, not proof of implementation."}
+  ]
+}

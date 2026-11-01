@@ -106,9 +106,9 @@ def test_ingest_sarif_persists_provenance_and_merges_evidence(tmp_path: Path) ->
     assert scanner_run["status"] == "succeeded"
     assert scanner_run["reason"].startswith("operator-supplied")
     assert len(evidence.splitlines()) == 1
-    assert (scanner_dir / "result.sarif").read_bytes() == (
-        SARIF_FIXTURES / "semgrep-realistic.sarif"
-    ).read_bytes()
+    sanitized = json.loads((scanner_dir / "result.sarif").read_text())
+    assert sanitized["runs"][0]["results"][0]["ruleId"] == "whitebox.baseline.javascript-eval"
+    assert "snippet" not in json.dumps(sanitized)
 
 
 def test_ingest_rejects_missing_or_symlinked_sarif(tmp_path: Path) -> None:
@@ -132,3 +132,73 @@ def test_ingest_rejects_missing_or_symlinked_sarif(tmp_path: Path) -> None:
     with pytest.raises(WhiteboxAuditError) as unsafe:
         ingest_sarif(harness, run_id=run_id, tool_name="test", input_path=link)
     assert unsafe.value.exit_code is ExitCode.POLICY_REJECTED
+
+
+@pytest.mark.parametrize("results", [{"invalid": "array required"}, None, "invalid", 7])
+def test_wrong_results_type_cannot_be_a_clean_scan(tmp_path: Path, results: object) -> None:
+    path = tmp_path / "wrong.sarif"
+    path.write_text(json.dumps({"version": "2.1.0", "runs": [{"results": results}]}))
+    with pytest.raises(WhiteboxAuditError, match="results"):
+        load_sarif(path)
+
+
+@pytest.mark.parametrize("text", ['{"runs":[],"runs":[]}', '{"runs":[],"extra":NaN}'])
+def test_noncanonical_json_is_rejected(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "invalid.sarif"
+    path.write_text(text)
+    with pytest.raises(WhiteboxAuditError):
+        load_sarif(path)
+
+
+def test_remote_uri_cannot_become_safe_local_source(tmp_path: Path) -> None:
+    payload: dict[str, object] = {
+        "runs": [
+            {
+                "results": [
+                    {
+                        "message": {"text": "test"},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {
+                                        "uri": "https://example.invalid/src/file.ts"
+                                    }
+                                }
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+    }
+    result = normalize_sarif(
+        payload,
+        target_id="TGT-" + "a" * 20,
+        target_tree_hash="b" * 64,
+        scanner_run_id="scan",
+        raw_ref="result.sarif",
+        target_root=tmp_path,
+        fallback_tool_name="test",
+    )
+    assert result.evidence[0].location is not None
+    assert not result.evidence[0].location.path_safe
+
+
+def test_partial_import_marks_the_run_degraded(tmp_path: Path) -> None:
+    harness = tmp_path / "harness"
+    (harness / "work").mkdir(parents=True)
+    target = tmp_path / "target"
+    target.mkdir()
+    result = PrepareController(harness).prepare(target)
+    ingest_sarif(
+        harness,
+        run_id=result.run.run_id,
+        tool_name="partial",
+        input_path=SARIF_FIXTURES / "optional-fields.sarif",
+    )
+    directory = Path(result.run_directory)
+    assert json.loads((directory / "run.json").read_text())["status"] == "degraded"
+    assert (
+        json.loads((directory / "scanner-runs/ingest-partial/run.json").read_text())["status"]
+        == "degraded"
+    )

@@ -90,7 +90,7 @@ def test_prepare_persists_atomic_canonical_records_without_target_write(
     ]
     for name in ("config.json", "inventory.json", "run.json", "target.json"):
         payload = json.loads((run_directory / name).read_text(encoding="utf-8"))
-        assert payload["schema_version"] == 1
+        assert payload["schema_version"] == 2
     config = json.loads((run_directory / "config.json").read_text(encoding="utf-8"))
     assert config["network_allowed"] is False
     assert config["target_execution_allowed"] is False
@@ -186,7 +186,7 @@ def test_prepare_cli_json_returns_summary(
     payload = json.loads(captured.out)
 
     assert exit_code == 0
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert payload["run"]["status"] == "prepared"
     assert payload["target"]["read_only"] is True
     assert captured.err == ""

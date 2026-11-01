@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from whitebox_audit.errors import ExitCode, WhiteboxAuditError
+from whitebox_audit.locking import exclusive_lock
 from whitebox_audit.models import SCHEMA_VERSION, Evidence
 
 
@@ -35,7 +36,10 @@ def _load_existing(path: Path, target_tree_hash: str) -> dict[str, dict[str, obj
                 ):
                     raise ValueError
                 record = {str(key): item for key, item in value.items()}
-                records[str(value["fingerprint"])] = record
+                fingerprint = str(value["fingerprint"])
+                if fingerprint in records:
+                    raise ValueError("duplicate stored fingerprint")
+                records[fingerprint] = record
             except (json.JSONDecodeError, ValueError) as error:
                 raise WhiteboxAuditError(
                     f"existing evidence JSONL is corrupt at line {line_number}",
@@ -55,6 +59,12 @@ def write_evidence_jsonl(
 ) -> None:
     """Merge evidence by stable fingerprint and replace the JSONL atomically."""
 
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with exclusive_lock(path.with_suffix(".lock")):
+        _merge_evidence(path, evidence, target_tree_hash=target_tree_hash)
+
+
+def _merge_evidence(path: Path, evidence: Sequence[Evidence], *, target_tree_hash: str) -> None:
     records = _load_existing(path, target_tree_hash)
     for item in evidence:
         if item.target_tree_hash != target_tree_hash:
@@ -62,7 +72,12 @@ def write_evidence_jsonl(
                 "evidence target fingerprint does not match the run",
                 ExitCode.DATA_INTEGRITY_ERROR,
             )
-        records[item.fingerprint] = item.to_dict()
+        record = item.to_dict()
+        if item.fingerprint in records and records[item.fingerprint] != record:
+            raise WhiteboxAuditError(
+                "evidence fingerprint collision", ExitCode.DATA_INTEGRITY_ERROR
+            )
+        records[item.fingerprint] = record
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp-{secrets.token_hex(6)}")

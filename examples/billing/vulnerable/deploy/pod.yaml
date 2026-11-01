@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: billing-review
+spec:
+  containers:
+    - name: app
+      image: example.invalid/billing:review
+      securityContext:
+        privileged: true
+        runAsNonRoot: false
+        allowPrivilegeEscalation: true

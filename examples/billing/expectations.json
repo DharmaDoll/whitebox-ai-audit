@@ -1,0 +1,156 @@
+{
+  "schema_version": 2,
+  "scope": "source-only; expected detections are not runtime verification",
+  "tool_expected": [
+    {
+      "tool": "semgrep",
+      "rule": "whitebox.baseline.javascript-eval",
+      "path": "services/quotes.ts",
+      "line": 2
+    },
+    {
+      "tool": "semgrep",
+      "rule": "whitebox.baseline.sql-template-interpolation",
+      "path": "repositories/invoices.ts",
+      "line": 6
+    },
+    {
+      "tool": "zizmor",
+      "rule": "zizmor/template-injection",
+      "path": ".github/workflows/review.yml",
+      "line": 12
+    },
+    {
+      "tool": "zizmor",
+      "rule": "zizmor/excessive-permissions",
+      "path": ".github/workflows/review.yml",
+      "line": 3
+    },
+    {
+      "tool": "gitleaks",
+      "rule": "github-pat",
+      "path": "config/payment.env",
+      "line": 2
+    },
+    {
+      "tool": "trivy",
+      "rule": "CVE-2021-23337",
+      "path": "package-lock.json",
+      "line": null
+    },
+    {
+      "tool": "trivy",
+      "rule": "DS002",
+      "path": "Dockerfile",
+      "line": 3
+    },
+    {
+      "tool": "trivy",
+      "rule": "KSV001",
+      "path": "deploy/pod.yaml",
+      "line": null
+    }
+  ],
+  "tool_seeded_manual": [
+    {
+      "case": "SQL interpolation",
+      "seed": "whitebox.baseline.sql-template-interpolation",
+      "trace": [
+        "app/api/invoices/search/route.ts",
+        "repositories/invoices.ts"
+      ],
+      "falsify": [
+        "parameter binding",
+        "term escaping",
+        "upstream validation"
+      ]
+    },
+    {
+      "case": "dynamic quote evaluation",
+      "seed": "whitebox.baseline.javascript-eval",
+      "trace": [
+        "app/api/quotes/route.ts",
+        "services/quotes.ts"
+      ],
+      "falsify": [
+        "constant formula",
+        "enum validation before service call"
+      ]
+    },
+    {
+      "case": "untrusted checkout in privileged event",
+      "seed": "zizmor/dangerous-triggers",
+      "trace": [
+        ".github/workflows/review.yml"
+      ],
+      "falsify": [
+        "trusted checkout ref",
+        "separate job without credentials",
+        "no execution of checked-out code; checkout alone is not RCE"
+      ]
+    }
+  ],
+  "manual_cases": [
+    {
+      "case": "invoice read IDOR",
+      "path": "services/invoices.ts",
+      "symbol": "readInvoice",
+      "falsify": [
+        "upstream ownership check",
+        "RLS",
+        "tenant-scoped query"
+      ]
+    },
+    {
+      "case": "invoice update IDOR",
+      "path": "services/invoices.ts",
+      "symbol": "changeInvoice",
+      "falsify": [
+        "ownership check",
+        "tenant-scoped UPDATE"
+      ]
+    },
+    {
+      "case": "member role escalation",
+      "path": "services/members.ts",
+      "symbol": "changeRole",
+      "falsify": [
+        "requireAdmin before mutation",
+        "upstream admin route guard"
+      ]
+    },
+    {
+      "case": "payment state bypass",
+      "path": "services/payments.ts",
+      "symbol": "markPaid",
+      "falsify": [
+        "settled payment and open invoice guard",
+        "upstream trusted payment event"
+      ]
+    },
+    {
+      "case": "tenantless cache",
+      "path": "services/cache.ts",
+      "symbol": "cachedSummary",
+      "falsify": [
+        "tenant-bound cache key",
+        "authorization before cache hit"
+      ]
+    },
+    {
+      "case": "background identity loss",
+      "path": "jobs/export-worker.ts",
+      "symbol": "exportInvoice",
+      "falsify": [
+        "trusted tenant in job payload",
+        "worker ownership query",
+        "queue producer authz"
+      ]
+    }
+  ],
+  "safe_controls": [
+    "controls/safe.ts"
+  ],
+  "fixed_expectation": "seeded rule/path combinations absent; unrelated hardening/advisories may remain",
+  "db_policy": "reuse work/tools/trivy-cache snapshot; refresh explicitly and record new hash separately"
+}

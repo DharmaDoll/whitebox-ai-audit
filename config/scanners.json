@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "profile": "source-review",
+  "tools": {
+    "semgrep": {"version": "1.130.0", "image": "semgrep/semgrep@sha256:7674a72a8bd5beaa4591b728e5950c04c58b27b82803901f36e7f9d70b828906"},
+    "zizmor": {"version": "1.25.0", "image": "ghcr.io/zizmorcore/zizmor@sha256:7cb859e5571f816500830055e26b928609214033c410c76d2169d31a1410729a"},
+    "gitleaks": {"version": "8.24.2", "image": "ghcr.io/gitleaks/gitleaks@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4"},
+    "trivy": {"version": "0.65.0", "image": "aquasec/trivy@sha256:a22415a38938a56c379387a8163fcb0ce38b10ace73e593475d3658d578b2436"}
+  }
+}

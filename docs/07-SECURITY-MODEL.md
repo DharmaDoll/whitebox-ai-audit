@@ -1,5 +1,12 @@
 # 07 - Security Model of the Audit System
 
+> 2026-11 source-review update: the CLI now runs Semgrep/zizmor/Gitleaks/Trivy
+> in isolated offline containers over a schema-v2 manifest. See
+> [Quick Start](20-SOURCE-REVIEW-QUICKSTART.md) and
+> [implementation/security contract](21-SOURCE-REVIEW-CONTRACT.md).
+> Earlier milestone descriptions below are historical where they describe host Semgrep.
+
+
 An AppSec audit tool processes adversarial code. The audit system itself is therefore security-sensitive.
 
 ## Threat 1 - Prompt injection from the target repository

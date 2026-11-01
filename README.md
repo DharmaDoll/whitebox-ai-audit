@@ -49,11 +49,20 @@ Milestones 0 through 3 are implemented as an executable, safety-first foundation
 - strict JSON/YAML manual Invariant/Hypothesis import with preserved operator-source Evidence,
 - run-relative Evidence/Invariant/Hypothesis repositories and human/JSON inspection commands.
 
-CodeQL execution, agent-driven hypothesis orchestration, Verifier execution, Finding persistence, and report
-generation are not implemented yet.
-Semgrep is not auto-installed; an unavailable executable produces a recorded `skipped` scanner run and a
-`degraded` audit run. The current host adapter detects target mutation after execution but does not yet enforce a
-read-only mount or OS-level network denial. See [`ADR 0008`](docs/adr/0008-semgrep-evidence-boundary.md).
+The **source-review profile** adds digest-pinned Semgrep CE, zizmor, Gitleaks and Trivy
+in offline, non-root, read-only Docker containers. A shared content manifest constrains
+scanner inputs and bounded source navigation. Setup downloads tools/DB explicitly;
+scan never downloads or installs target dependencies. Git metadata collection does not
+execute Git, and scanner failures remain visible in `scan summary`.
+
+Start with the [source-review Quick Start (日本語)](docs/20-SOURCE-REVIEW-QUICKSTART.md).
+It covers the vulnerable/fixed billing sample, scanner evidence, manual tenant-isolation
+hypotheses, safe controls, and transfer to a real project. No API key is required.
+
+CodeQL, agent orchestration, application runtime/verifier execution, Finding persistence,
+final reports, and ModelForge integration remain unimplemented. The original host Semgrep
+adapter is retained for legacy fixture tests; the CLI now uses isolated scanners only.
+New runs use schema v2; v1 records remain readable and their runs cannot be mutated.
 
 The first MVP verification target is a TypeScript application using Next.js App Router and PostgreSQL. The
 Python package in this repository is the audit harness; it is not the audited application fixture.
@@ -69,7 +78,9 @@ make sbom
 make malware-check
 # untrusted target remains outside the harness
 make prepare TARGET=/absolute/path/to/target
-# requires a trusted, operator-installed Semgrep executable
+# explicit networked scanner setup, then offline source review
+.venv/bin/whitebox-audit tools setup --profile source-review
+.venv/bin/whitebox-audit doctor --profile source-review
 make scan TARGET=/absolute/path/to/target
 ```
 

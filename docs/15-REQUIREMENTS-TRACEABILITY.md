@@ -40,3 +40,23 @@ This table links the first implementation milestone to executable checks. It wil
 | FR-NAV-001 (`show-evidence`) | `evidence list`, `show-evidence`, invariant/hypothesis list CLI | human/JSON CLI integration tests |
 | FR-FND-001/002/003 | `FindingStatus`, `transition_finding` | invalid transition, not-proved, proved, static-trace gate tests |
 | SEC-009 | strict relative `EvidenceLocation` and run confinement | absolute path, symlink input, target fingerprint mismatch tests |
+
+
+## 2026-11 source-review acceptance
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| SR-01 No Git filter execution | target.py native reference reading | test_git_clean_filter_is_never_executed |
+| SR-02 One content manifest | Inventory.files, source.py | test_manifest_source_bounds_hash_and_symlink_swap; reports/work regression |
+| SR-03 Offline isolated scanners | container_runner.py, scanners/profile.py | Docker argv tests; two explicit real-scanner tests |
+| SR-04 Visible malformed/partial/failing scans | SARIF + Gitleaks/Trivy adapters, summary | test_wrong_results_type_cannot_be_a_clean_scan; test_scanner_failures_are_not_clean_results |
+| SR-05 Immutable evidence and concurrent writers | evidence_store.py, locking.py | collision/idempotency/lock tests |
+| SR-06 Source observations distinct from assertions | source.py add_source_evidence | Quick Start CLI flow + secret non-persistence tests |
+| SR-07 Legacy read-only and verifier model gate | schema v2, require_current_run, transition_finding | legacy mutation rejection; matching-case/oracle tests |
+| SR-08 Vulnerable/fixed/control evaluation | examples/billing, external expectations.json | test_real_vulnerable_and_fixed: rule/path/line + safe controls |
+| SR-09 Focused dataflow and safe CI | baseline.yaml, check.yml | test_real_ci_and_taint_rules: Semgrep taint + zizmor CI |
+| SR-10 No automatic target install or runtime | manifest snapshots and fixed command builders | scanner argument tests; sample source-only contracts |
+
+`make check` skips real scanners explicitly; `make scanner-test` runs them and fails
+when tools/DB/Docker are unavailable. See the recorded results for the actual tested
+environment. The hosted GitHub workflow requires a later push/run to verify its runner.

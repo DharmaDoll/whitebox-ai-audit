@@ -6,16 +6,14 @@ import hashlib
 import os
 import re
 import stat
-import subprocess
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from whitebox_audit.doctor import minimal_env, redact_output
 from whitebox_audit.errors import ExitCode, WhiteboxAuditError
-from whitebox_audit.models import SCHEMA_VERSION, Inventory
+from whitebox_audit.models import SCHEMA_VERSION, Inventory, ManifestFile
 
 DEFAULT_MAX_FILES: Final[int] = 100_000
 DEFAULT_MAX_TOTAL_BYTES: Final[int] = 2 * 1024 * 1024 * 1024
@@ -41,8 +39,6 @@ EXCLUDED_DIRECTORY_NAMES: Final[frozenset[str]] = frozenset(
         "dist",
         "build",
         "coverage",
-        "work",
-        "reports",
     }
 )
 
@@ -226,7 +222,7 @@ def _hash_file(
             f"target file exceeds the {max_file_bytes}-byte safety limit: {label}",
             ExitCode.POLICY_REJECTED,
         )
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
@@ -287,7 +283,7 @@ def inspect_target(root: Path, *, limits: InventoryLimits | None = None) -> Targ
     active_limits = InventoryLimits() if limits is None else limits
     active_limits.validate()
     deadline = monotonic_time() + active_limits.timeout_seconds
-    directory_flags = os.O_RDONLY
+    directory_flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_DIRECTORY"):
         directory_flags |= os.O_DIRECTORY
     if hasattr(os, "O_NOFOLLOW"):
@@ -305,6 +301,7 @@ def inspect_target(root: Path, *, limits: InventoryLimits | None = None) -> Targ
     routes: list[str] = []
     symlinks: list[str] = []
     excluded: set[str] = set()
+    files: list[ManifestFile] = []
     file_count = 0
     total_bytes = 0
     pending: list[tuple[int, Path]] = [(root_fd, Path())]
@@ -417,6 +414,7 @@ def inspect_target(root: Path, *, limits: InventoryLimits | None = None) -> Targ
                             item_stat,
                             max_file_bytes=active_limits.max_file_bytes,
                         )
+                        files.append(ManifestFile(relative, content_hash, item_stat.st_size))
                         executable_bits = stat.S_IMODE(item_stat.st_mode) & 0o111
                         tree_digest.update(
                             _canonical_record(
@@ -453,26 +451,13 @@ def inspect_target(root: Path, *, limits: InventoryLimits | None = None) -> Targ
         excluded_directories=tuple(sorted(excluded)),
         file_count=file_count,
         total_bytes=total_bytes,
+        files=tuple(sorted(files, key=lambda item: item.path)),
     )
     return TargetInspection(tree_hash=tree_digest.hexdigest(), inventory=inventory)
 
 
-def _git_env(environ: Mapping[str, str] | None) -> dict[str, str]:
-    env = minimal_env(environ)
-    env.update(
-        {
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_OPTIONAL_LOCKS": "0",
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_DISCOVERY_ACROSS_FILESYSTEM": "0",
-        }
-    )
-    return env
-
-
 def _read_bounded_file(directory_fd: int, name: str, *, limit: int) -> bytes:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     descriptor = os.open(name, flags, dir_fd=directory_fd)
@@ -495,7 +480,7 @@ def _read_bounded_file(directory_fd: int, name: str, *, limit: int) -> bytes:
 def _validate_git_metadata_directory(git_directory: Path, *, timeout_seconds: float) -> None:
     """Reject Git metadata that could redirect Git outside the target."""
 
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | os.O_NONBLOCK
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
     if hasattr(os, "O_NOFOLLOW"):
@@ -585,48 +570,6 @@ def _validate_git_metadata_directory(git_directory: Path, *, timeout_seconds: fl
             os.close(descriptor)
 
 
-def _git_command(
-    executable: str,
-    root: Path,
-    args: Sequence[str],
-    *,
-    environ: Mapping[str, str] | None,
-    timeout_seconds: float,
-) -> subprocess.CompletedProcess[str]:
-    argv = [
-        executable,
-        "--no-optional-locks",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "credential.helper=",
-        "-c",
-        f"core.worktree={root}",
-        "-c",
-        "diff.external=",
-        "-C",
-        str(root),
-        *args,
-    ]
-    try:
-        return subprocess.run(
-            argv,
-            check=False,
-            shell=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            env=_git_env(environ),
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise WhiteboxAuditError(
-            f"Git metadata collection failed: {redact_output(str(error))}",
-            ExitCode.DATA_INTEGRITY_ERROR,
-        ) from error
-
-
 def collect_git_metadata(
     root: Path,
     *,
@@ -652,44 +595,57 @@ def collect_git_metadata(
         )
     _validate_git_metadata_directory(git_marker, timeout_seconds=timeout_seconds)
 
-    commit_result = _git_command(
-        git_executable,
-        root,
-        ("rev-parse", "--verify", "HEAD^{commit}"),
-        environ=environ,
-        timeout_seconds=timeout_seconds,
-    )
-    tree_result = _git_command(
-        git_executable,
-        root,
-        ("rev-parse", "--verify", "HEAD^{tree}"),
-        environ=environ,
-        timeout_seconds=timeout_seconds,
-    )
-    if commit_result.returncode != 0 or tree_result.returncode != 0:
-        return GitMetadata(None, None, True)
-    values = [commit_result.stdout.strip(), tree_result.stdout.strip()]
-    if len(values) != 2 or any(
-        re.fullmatch(r"[0-9a-fA-F]{40,64}", value) is None for value in values
-    ):
-        raise WhiteboxAuditError(
-            "Git returned invalid object identifiers", ExitCode.DATA_INTEGRITY_ERROR
-        )
+    # Never invoke Git against an untrusted worktree: even status can execute
+    # clean filters. HEAD is advisory; content identity comes from our inventory.
+    def read_ref(relative: str) -> str:
+        parts = Path(relative).parts
+        if not parts or any(part in {".", ".."} for part in parts) or relative.startswith("/"):
+            raise WhiteboxAuditError("invalid Git reference path", ExitCode.POLICY_REJECTED)
+        descriptor = os.open(git_marker, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+                )
+                os.close(descriptor)
+                descriptor = child
+            return (
+                _read_bounded_file(descriptor, parts[-1], limit=MAX_GIT_CONFIG_BYTES)
+                .decode("ascii")
+                .strip()
+            )
+        finally:
+            os.close(descriptor)
 
-    status_result = _git_command(
-        git_executable,
-        root,
-        ("status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"),
-        environ=environ,
-        timeout_seconds=timeout_seconds,
-    )
-    if status_result.returncode != 0:
-        detail = status_result.stderr or status_result.stdout or "status failed"
-        raise WhiteboxAuditError(
-            f"Git dirty-state collection failed: {redact_output(detail)}",
-            ExitCode.DATA_INTEGRITY_ERROR,
+    try:
+        head = read_ref("HEAD")
+        if head.startswith("ref: "):
+            reference = head[5:]
+            if (
+                not reference.startswith("refs/")
+                or re.fullmatch(r"refs/[A-Za-z0-9._/-]+", reference) is None
+            ):
+                raise WhiteboxAuditError("invalid Git HEAD reference", ExitCode.POLICY_REJECTED)
+            try:
+                head = read_ref(reference)
+            except FileNotFoundError:
+                head = ""
+                try:
+                    packed = read_ref("packed-refs")
+                except FileNotFoundError:
+                    packed = ""
+                for line in packed.splitlines():
+                    fields = line.split(" ")
+                    if len(fields) == 2 and fields[1] == reference:
+                        head = fields[0]
+        commit = (
+            head.lower() if re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", head) else None
         )
-    return GitMetadata(values[0].lower(), values[1].lower(), bool(status_result.stdout))
+        return GitMetadata(commit, None, None)
+    except (OSError, UnicodeError) as error:
+        raise WhiteboxAuditError(
+            "Git reference cannot be read safely", ExitCode.DATA_INTEGRITY_ERROR
+        ) from error
 
 
 def iter_inventory_paths(inventory: Inventory) -> Iterable[str]:

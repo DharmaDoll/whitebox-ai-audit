@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "invariant_id": "REPLACE_WITH_INV_ID",
+  "title": "Invoice lookup may cross the session tenant boundary",
+  "attacker_preconditions": ["authenticated tenant A member", "knowledge of a tenant B invoice UUID"],
+  "entry_point": {"path": "app/api/invoices/[id]/route.ts", "symbol": "GET", "start_line": 3, "end_line": 7},
+  "suspected_path": [
+    {"path": "app/api/invoices/[id]/route.ts", "symbol": "GET", "start_line": 3, "end_line": 7},
+    {"path": "services/invoices.ts", "symbol": "readInvoice", "start_line": 3, "end_line": 5}
+  ],
+  "files_symbols_to_inspect": [
+    {"path": "lib/session.ts", "symbol": "requireSession"},
+    {"path": "services/invoices.ts", "symbol": "readInvoice"},
+    {"path": "lib/db.ts", "symbol": "Database.query"},
+    {"path": "db/schema.sql"}
+  ],
+  "supporting_evidence": ["REPLACE_WITH_SOURCE_EVD_ID"],
+  "counter_evidence": ["REPLACE_WITH_SESSION_EVD_ID"],
+  "falsification_conditions": [
+    "An upstream ownership check binds the invoice ID to the trusted session tenant.",
+    "The DB adapter adds tenant scope or row-level security rejects cross-tenant reads.",
+    "The route is unreachable by an ordinary authenticated member."
+  ],
+  "verification_plan": {
+    "phase": "future independent verifier; not executed in source-review",
+    "fixture": "two tenants with distinct invoices and authenticated member sessions",
+    "action": "request tenant B invoice while authenticated as tenant A",
+    "oracle": "no tenant B invoice data is returned to tenant A",
+    "static_limit": "Source specimen has no executable authentication or database adapter."
+  }
+}

@@ -72,3 +72,18 @@ def test_evidence_store_rejects_corruption_and_target_mismatch(tmp_path: Path) -
             target_tree_hash="a" * 64,
         )
     assert mismatch.value.exit_code is ExitCode.DATA_INTEGRITY_ERROR
+
+
+def test_evidence_collision_does_not_replace_prior_observation(tmp_path: Path) -> None:
+    path = tmp_path / "evidence.jsonl"
+    original = _evidence()
+    write_evidence_jsonl(path, (original,), target_tree_hash="a" * 64)
+    before = path.read_bytes()
+    for changed in (
+        replace(original, severity="error"),
+        replace(original, content_hash="d" * 64),
+        replace(original, provenance=replace(original.provenance, run_id="different-run")),
+    ):
+        with pytest.raises(WhiteboxAuditError, match="collision"):
+            write_evidence_jsonl(path, (changed,), target_tree_hash="a" * 64)
+        assert path.read_bytes() == before

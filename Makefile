@@ -18,7 +18,7 @@ help:
 	@echo "  make test          Run pytest"
 	@echo "  make doctor        Check audit host capabilities"
 	@echo "  make prepare       Validate/register TARGET without executing it"
-	@echo "  make scan          Prepare and Semgrep-scan TARGET"
+	@echo "  make scan          Prepare and run the source-review profile on TARGET"
 	@echo "  make supply-chain  Enforce dependency and lock integrity policy"
 	@echo "  make sbom          Generate a CycloneDX SBOM under reports/"
 	@echo "  make check         Run all non-mutating development checks"
@@ -54,7 +54,7 @@ prepare:
 
 scan:
 	@test -n "$$TARGET" || (echo "TARGET is required" >&2; exit 2)
-	$(UV_RUN) whitebox-audit scan --target "$$TARGET" --scanner semgrep
+	$(UV_RUN) whitebox-audit scan --target "$$TARGET" --profile source-review
 
 supply-chain:
 	$(UV_RUN) whitebox-audit supply-chain check --project-root . --uv $(UV)
@@ -63,3 +63,10 @@ sbom:
 	$(UV) export --config-file uv.toml --no-cache --preview-features sbom-export --format cyclonedx1.5 --all-groups --frozen --no-emit-project --output-file reports/whitebox-ai-audit.cdx.json
 
 check: supply-chain format-check lint typecheck test
+
+.PHONY: scanner-setup scanner-test
+scanner-setup:
+	$(UV_RUN) whitebox-audit tools setup --profile source-review
+
+scanner-test:
+	$(UV_RUN) pytest tests/test_real_scanners.py --real-scanners -q

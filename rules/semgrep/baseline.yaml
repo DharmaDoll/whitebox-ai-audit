@@ -9,3 +9,28 @@ rules:
     severity: ERROR
     languages: [python]
     pattern: eval(...)
+  - id: whitebox.baseline.sql-template-interpolation
+    message: SQL query interpolates values; verify attacker influence and use bound parameters.
+    severity: ERROR
+    languages: [javascript, typescript]
+    patterns:
+      - pattern: $DB.query(`...${$VALUE}...`, ...)
+  - id: whitebox.baseline.request-to-eval
+    message: Request JSON data reaches eval in this function.
+    severity: ERROR
+    languages: [javascript, typescript]
+    mode: taint
+    pattern-sources:
+      - pattern: await $REQUEST.json()
+    pattern-sinks:
+      - pattern: eval(...)
+  - id: whitebox.baseline.python-shell-input
+    message: Request-controlled data reaches a shell command.
+    severity: ERROR
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.form.get(...)
+    pattern-sinks:
+      - pattern: os.system(...)
